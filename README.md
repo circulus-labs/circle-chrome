@@ -1,6 +1,6 @@
 # Circle Chrome 扩展（我的 Chrome）
 
-让 Circle 的 agent 在你自己的 Chrome 里、一个单独的「Circle」窗口中打开网页、看页面、点击和输入。设计见 [circle-docs/chrome-extension.md](../../circle-docs/chrome-extension.md)。
+让 Circle 的 agent 在你自己的 Chrome 里、一个单独的「Circle」窗口中打开网页、看页面、点击和输入。设计见 [circle-docs/chrome-extension.md](../circle-docs/chrome-extension.md)。
 
 ```
 Chrome 标签页 ⇄ chrome.debugger ⇄ 扩展（src/relay.js）⇄ native messaging ⇄ Circle.app ⇄ agent 的 home ⇄ browserd
@@ -9,6 +9,14 @@ Chrome 标签页 ⇄ chrome.debugger ⇄ 扩展（src/relay.js）⇄ native mess
 - 扩展只转发 Chrome DevTools 协议，并在这里卡住权限（`src/policy.js`）：只附加 Circle 窗口里的标签页，拒绝 cookie、其他标签页、`Browser.close` 和非 http(s) 地址。
 - 快照、点击、写操作规则都在 browserd（circle-agent）里，和 agent 自己的浏览器是同一套。
 - 扩展 id 由 `manifest.json` 里的公钥固定为 `cbhbclhopncdokmjakphflaojpiilaho`（native host 清单靠它认扩展）。私钥不在仓库里。
+
+## 和其他 repo 的接口
+
+扩展单独一个 repo，和 Circle 其余部分只靠下面几样连着（详见 circle-docs/architecture.md「Chrome 扩展」）：
+
+- **扩展 id** `cbhbclhopncdokmjakphflaojpiilaho`：Circle.app（circle-client `desktop/src-tauri/src/chrome.rs`）只接受这个来源。
+- **native host 名** `top.circulus.chrome_host`：Circle.app 启动时登记，可执行文件就是 App 本身。
+- **帧格式**：native messaging 上的 JSON，`hello` / `ready` / `cdp` / `release` / `error`，类型在 circle-gateway 的 protocol（`BrowserLinkFrame`）。
 
 ## 开发时试用
 
