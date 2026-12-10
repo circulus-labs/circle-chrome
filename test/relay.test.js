@@ -191,3 +191,41 @@ test("a new tab is attached once, though Chrome's tabs.onCreated races the relay
   const attachedEvents = sent.filter(m => m.method === 'Target.attachedToTarget').map(m => m.params.targetInfo.targetId)
   assert.deepEqual(attachedEvents, [...new Set(attachedEvents)])
 })
+
+test('a tab Chrome lets go of (not the user) is attached again, as a new page', async () => {
+  const { api, relay, sent } = fakeChrome()
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tabId] = relay.tabs.keys()
+  const first = relay.tabs.get(tabId).sessionId
+  api.detach(tabId) // Chrome dropped it
+  relay.onDebuggerDetach({ tabId }, 'target_closed')
+  assert.ok(sent.some(m => m.method === 'Target.detachedFromTarget' && m.params.sessionId === first))
+  await new Promise(r => setTimeout(r, 150))
+  const again = relay.tabs.get(tabId)
+  assert.ok(again && again.sessionId !== first)
+  assert.ok(sent.some(m => m.method === 'Target.attachedToTarget' && m.params.sessionId === again.sessionId))
+})
+
+test('when Chrome keeps refusing, the relay gives up and says why; the user\'s cancel is final', async () => {
+  const { api, relay } = fakeChrome()
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tabId] = relay.tabs.keys()
+  api.attach = async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension') }
+  let blocked
+  relay.onBlocked = message => { blocked = message }
+  relay.forget(tabId)
+  await relay.reattach(tabId, 'target_closed', [1, 1])
+  assert.equal(relay.tabs.has(tabId), false)
+  assert.match(blocked, /different extension/)
+  // The user pressed Cancel on Chrome's bar: no new attach.
+  const { api: api2, relay: relay2 } = fakeChrome()
+  await relay2.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay2.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tab2] = relay2.tabs.keys()
+  api2.detach(tab2)
+  relay2.onDebuggerDetach({ tabId: tab2 }, 'canceled_by_user')
+  await new Promise(r => setTimeout(r, 150))
+  assert.equal(relay2.tabs.has(tab2), false)
+})

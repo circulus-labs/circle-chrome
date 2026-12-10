@@ -20,6 +20,8 @@ import { allowedUrl, refusal } from './policy.js'
 
 const BROWSER_TARGET = 'circle-browser'
 
+const REATTACH_DELAYS = [100, 400, 1000, 2500]
+
 export class Relay {
   constructor(api, send, { log = () => {} } = {}) {
     this.api = api
@@ -176,8 +178,38 @@ export class Relay {
     this.emit({ sessionId: source.sessionId || tab.sessionId, method, params })
   }
 
-  onDebuggerDetach(source) {
-    this.forget(source.tabId)
+  /**
+   * Chrome let go of a tab. Besides closing it, Chrome does this when the page gets a frame it will
+   * not let this extension debug, such as a password manager's chrome-extension:// frame next to a
+   * login field. The tab is still Circle's: Playwright hears it is gone, and the relay attaches
+   * again (a new session, announced as a new page) once Chrome allows it.
+   */
+  onDebuggerDetach(source, reason) {
+    const tabId = source.tabId
+    if (!this.tabs.has(tabId)) return
+    this.forget(tabId)
+    if (reason === 'canceled_by_user' || !this.autoAttach) return
+    void this.reattach(tabId, reason)
+  }
+
+  async reattach(tabId, reason, delays = REATTACH_DELAYS) {
+    let last
+    for (const delay of delays) {
+      await new Promise(resolve => setTimeout(resolve, delay))
+      if (!this.autoAttach || this.tabs.has(tabId)) return
+      const tabs = await this.circleTabs()
+      if (!tabs?.includes(tabId)) return
+      try {
+        await this.attach(tabId)
+        this.log(`tab ${tabId}: attached again after "${reason}"`)
+        return
+      } catch (error) {
+        last = error
+      }
+    }
+    this.blocked = `Chrome 不让 Circle 继续控制这个标签页（${last?.message ?? reason}）。常见原因是别的扩展（比如密码管理器）在页面里插了自己的框。`
+    this.log(`tab ${tabId}: ${this.blocked}`)
+    this.onBlocked?.(this.blocked)
   }
 
   /** A new tab: a page in a Circle tab opened it, or it was opened in the Circle window. */

@@ -53,6 +53,7 @@ const api = {
 }
 
 const relay = new Relay(api, message => port?.postMessage(message), { log })
+relay.onBlocked = warning => status.state === 'connected' && setStatus({ ...status, warning })
 
 // A service worker restart forgets the window; the id survives in storage.
 const restored = chrome.storage.local.get('windowId').then(({ windowId }) => {
@@ -61,7 +62,7 @@ const restored = chrome.storage.local.get('windowId').then(({ windowId }) => {
 
 chrome.debugger.onEvent.addListener((source, method, params) => relay.onDebuggerEvent(source, method, params))
 chrome.debugger.onDetach.addListener((source, reason) => {
-  relay.onDebuggerDetach(source)
+  relay.onDebuggerDetach(source, reason)
   // The user pressed "Cancel" on Chrome's "Circle is debugging this browser" bar: stop Circle.
   if (reason === 'canceled_by_user') disconnect('你在 Chrome 里停止了 Circle')
 })
