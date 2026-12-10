@@ -163,3 +163,31 @@ test('the policy allows page work and nothing else', () => {
   assert.ok(refusal('SystemInfo.getInfo', {}))
   assert.ok(refusal('Page.navigate', { url: 'javascript:alert(1)' }))
 })
+
+test("a new tab is attached once, though Chrome's tabs.onCreated races the relay's own attach", async () => {
+  const chrome = fakeChrome()
+  const { api, relay, reply, sent } = chrome
+  // Like chrome.debugger.attach: asynchronous, and a second attach to the same tab fails.
+  const attach = api.attach
+  api.attach = async tabId => {
+    await new Promise(r => setTimeout(r, 5))
+    if (chrome.attached.has(tabId)) throw new Error('Another debugger is already attached to the tab with id: ' + tabId + '.')
+    return attach(tabId)
+  }
+  // Like chrome.tabs.create: Chrome fires tabs.onCreated for the new tab while the call is still out.
+  const openTab = api.openTab
+  api.openTab = async (windowId, url) => {
+    const tabId = await openTab(windowId, url)
+    void relay.onTabCreated({ id: tabId, windowId })
+    return tabId
+  }
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  await relay.onCommand({ id: 3, method: 'Target.createTarget', params: { url: 'https://example.org/' } })
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(reply(3).error, undefined, reply(3).error?.message)
+  assert.ok(reply(3).result.targetId)
+  // Playwright hears about each tab once.
+  const attachedEvents = sent.filter(m => m.method === 'Target.attachedToTarget').map(m => m.params.targetInfo.targetId)
+  assert.deepEqual(attachedEvents, [...new Set(attachedEvents)])
+})

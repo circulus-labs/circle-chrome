@@ -27,6 +27,8 @@ export class Relay {
     this.log = log
     /** tabId -> { sessionId, targetId, targetInfo, children: Set<string> } */
     this.tabs = new Map()
+    /** tabId -> the attach in flight for it */
+    this.attaching = new Map()
     this.windowId = undefined
     this.autoAttach = false
     this.next = 1
@@ -132,9 +134,22 @@ export class Relay {
     return { targetId: tab.targetId }
   }
 
-  async attach(tabId) {
+  /**
+   * Attaches to a tab once. Chrome fires tabs.onCreated for a tab the relay is itself opening
+   * (createTarget), so two attaches to one tab can be in flight together; the second waits for
+   * the first instead of failing with "Another debugger is already attached to the tab".
+   */
+  attach(tabId) {
     const known = this.tabs.get(tabId)
-    if (known) return known
+    if (known) return Promise.resolve(known)
+    const pending = this.attaching.get(tabId)
+    if (pending) return pending
+    const attaching = this.attachNow(tabId).finally(() => this.attaching.delete(tabId))
+    this.attaching.set(tabId, attaching)
+    return attaching
+  }
+
+  async attachNow(tabId) {
     await this.api.attach(tabId)
     const { targetInfo } = await this.api.command({ tabId }, 'Target.getTargetInfo', {})
     const tab = { sessionId: `circle-tab-${this.next++}`, targetId: targetInfo.targetId, targetInfo, children: new Set() }
