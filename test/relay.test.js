@@ -163,3 +163,69 @@ test('the policy allows page work and nothing else', () => {
   assert.ok(refusal('SystemInfo.getInfo', {}))
   assert.ok(refusal('Page.navigate', { url: 'javascript:alert(1)' }))
 })
+
+test("a new tab is attached once, though Chrome's tabs.onCreated races the relay's own attach", async () => {
+  const chrome = fakeChrome()
+  const { api, relay, reply, sent } = chrome
+  // Like chrome.debugger.attach: asynchronous, and a second attach to the same tab fails.
+  const attach = api.attach
+  api.attach = async tabId => {
+    await new Promise(r => setTimeout(r, 5))
+    if (chrome.attached.has(tabId)) throw new Error('Another debugger is already attached to the tab with id: ' + tabId + '.')
+    return attach(tabId)
+  }
+  // Like chrome.tabs.create: Chrome fires tabs.onCreated for the new tab while the call is still out.
+  const openTab = api.openTab
+  api.openTab = async (windowId, url) => {
+    const tabId = await openTab(windowId, url)
+    void relay.onTabCreated({ id: tabId, windowId })
+    return tabId
+  }
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  await relay.onCommand({ id: 3, method: 'Target.createTarget', params: { url: 'https://example.org/' } })
+  await new Promise(r => setTimeout(r, 20))
+  assert.equal(reply(3).error, undefined, reply(3).error?.message)
+  assert.ok(reply(3).result.targetId)
+  // Playwright hears about each tab once.
+  const attachedEvents = sent.filter(m => m.method === 'Target.attachedToTarget').map(m => m.params.targetInfo.targetId)
+  assert.deepEqual(attachedEvents, [...new Set(attachedEvents)])
+})
+
+test('a tab Chrome lets go of (not the user) is attached again, as a new page', async () => {
+  const { api, relay, sent } = fakeChrome()
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tabId] = relay.tabs.keys()
+  const first = relay.tabs.get(tabId).sessionId
+  api.detach(tabId) // Chrome dropped it
+  relay.onDebuggerDetach({ tabId }, 'target_closed')
+  assert.ok(sent.some(m => m.method === 'Target.detachedFromTarget' && m.params.sessionId === first))
+  await new Promise(r => setTimeout(r, 150))
+  const again = relay.tabs.get(tabId)
+  assert.ok(again && again.sessionId !== first)
+  assert.ok(sent.some(m => m.method === 'Target.attachedToTarget' && m.params.sessionId === again.sessionId))
+})
+
+test('when Chrome keeps refusing, the relay gives up and says why; the user\'s cancel is final', async () => {
+  const { api, relay } = fakeChrome()
+  await relay.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tabId] = relay.tabs.keys()
+  api.attach = async () => { throw new Error('Cannot access a chrome-extension:// URL of different extension') }
+  let blocked
+  relay.onBlocked = message => { blocked = message }
+  relay.forget(tabId)
+  await relay.reattach(tabId, 'target_closed', [1, 1])
+  assert.equal(relay.tabs.has(tabId), false)
+  assert.match(blocked, /different extension/)
+  // The user pressed Cancel on Chrome's bar: no new attach.
+  const { api: api2, relay: relay2 } = fakeChrome()
+  await relay2.onCommand({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } })
+  await relay2.onCommand({ id: 2, method: 'Target.createTarget', params: { url: 'https://example.com/' } })
+  const [tab2] = relay2.tabs.keys()
+  api2.detach(tab2)
+  relay2.onDebuggerDetach({ tabId: tab2 }, 'canceled_by_user')
+  await new Promise(r => setTimeout(r, 150))
+  assert.equal(relay2.tabs.has(tab2), false)
+})

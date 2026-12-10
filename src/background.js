@@ -4,6 +4,7 @@
 //
 // The link only comes up when the Circle desktop app is running and the user has turned "我的
 // Chrome" on there; the app answers the native host. See circle-docs/chrome-extension.md.
+import { tabGrouper } from './group.js'
 import { Relay } from './relay.js'
 
 const HOST = 'top.circulus.chrome_host'
@@ -25,19 +26,7 @@ function setStatus(next) {
 
 // ------------------------------------------------------------------ the browser, for the relay
 
-let groupId
-async function group(windowId, tabIds) {
-  if (groupId !== undefined) {
-    try {
-      const existing = await chrome.tabGroups.get(groupId)
-      if (existing.windowId === windowId) return void (await chrome.tabs.group({ groupId, tabIds }))
-    } catch {
-      // gone
-    }
-  }
-  groupId = await chrome.tabs.group({ tabIds, createProperties: { windowId } })
-  await chrome.tabGroups.update(groupId, { title: 'Circle', color: 'blue', collapsed: false })
-}
+const group = tabGrouper(chrome)
 
 const api = {
   product: `Chrome/${/Chrome\/([\d.]+)/.exec(navigator.userAgent)?.[1] ?? '0'}`,
@@ -64,6 +53,7 @@ const api = {
 }
 
 const relay = new Relay(api, message => port?.postMessage(message), { log })
+relay.onBlocked = warning => status.state === 'connected' && setStatus({ ...status, warning })
 
 // A service worker restart forgets the window; the id survives in storage.
 const restored = chrome.storage.local.get('windowId').then(({ windowId }) => {
@@ -72,7 +62,7 @@ const restored = chrome.storage.local.get('windowId').then(({ windowId }) => {
 
 chrome.debugger.onEvent.addListener((source, method, params) => relay.onDebuggerEvent(source, method, params))
 chrome.debugger.onDetach.addListener((source, reason) => {
-  relay.onDebuggerDetach(source)
+  relay.onDebuggerDetach(source, reason)
   // The user pressed "Cancel" on Chrome's "Circle is debugging this browser" bar: stop Circle.
   if (reason === 'canceled_by_user') disconnect('你在 Chrome 里停止了 Circle')
 })
